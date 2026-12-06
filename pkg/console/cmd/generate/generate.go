@@ -1,5 +1,21 @@
 // Package generate implements the scheme:generate Laravel console command for
-// generating Go models and Laravel query helpers from database migrations.
+// generating Scheme Go models from Laravel migrations.
+//
+// Most applications register the command automatically via [scheme.New] in
+// bootstrap/app.go or [console.Commands]. Call [NewCommand] directly when
+// registering it manually:
+//
+//	app.Commands(generate.NewCommand(basePath, appCfg.Database, opts))
+//
+// [NewCommand] resolves the active SQL dialect from [config.Database]
+// (DATABASE_URL / DB_CONNECTION) at execution time, replays migrations offline
+// to capture SQL DDL, and dispatches model generation to the dialect's Scheme
+// generator. The --out directory (default "models") must be a local relative
+// path resolved under --base-path.
+//
+// [scheme.New]: https://pkg.go.dev/github.com/uthereal/scheme-generator-laravel-go#New
+// [console.Commands]: https://pkg.go.dev/github.com/uthereal/scheme-generator-laravel-go/pkg/console#Commands
+// [config.Database]: https://pkg.go.dev/go.laravel.com/config#Database
 package generate
 
 import (
@@ -8,38 +24,37 @@ import (
 	"flag"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"go.laravel.com"
+	"go.laravel.com/config"
 	"go.laravel.com/console"
 
-	"github.com/uthereal/scheme-generator-laravel-go/pkg/codegen"
+	"github.com/uthereal/scheme-generator-laravel-go/internal/codegen"
 )
 
-// commandName is the Laravel console command name for code generation.
+// commandName is the Laravel console command name for Scheme code generation.
 const commandName = "scheme:generate"
 
 // commandDescription is the one-line summary shown in CLI help output.
-const commandDescription = "Generate Scheme Go models and Laravel query helpers from migrations"
+const commandDescription = "Generate Scheme Go models from Laravel migrations"
 
-// defaultOutputDir is the default generated models directory.
+// defaultOutputDir is the default generated code directory under base path.
 const defaultOutputDir = "models"
 
 // defaultPackageName is the default Go package name for generated models.
 const defaultPackageName = "models"
 
-// NewCommand constructs the scheme:generate Laravel console command.
-func NewCommand(basePath string, opts Options) laravel.Command {
-	resolvedBase := cmp.Or(basePath, opts.BasePath)
-	outDir := cmp.Or(opts.OutputDir, defaultOutputDir)
-	pkgName := cmp.Or(opts.PackageName, defaultPackageName)
-
+// NewCommand constructs the scheme:generate Laravel console command bound to
+// basePath and dbCfg.
+func NewCommand(
+	basePath string, dbCfg config.Database, opts Options,
+) laravel.Command {
 	return &defaultCommand{
-		basePath:   resolvedBase,
+		basePath:   basePath,
+		dbCfg:      dbCfg,
+		outDir:     cmp.Or(opts.OutputDir, defaultOutputDir),
+		pkgName:    cmp.Or(opts.PackageName, defaultPackageName),
 		migrations: slices.Clone(opts.Migrations),
-		outDir:     outDir,
-		pkgName:    pkgName,
-		sqlDir:     opts.SQLDir,
 	}
 }
 
@@ -53,68 +68,54 @@ func (c *defaultCommand) Description() string {
 	return commandDescription
 }
 
-// Flags registers CLI flags onto flags.
+// Flags registers command-line flags onto flags.
 func (c *defaultCommand) Flags(flags *flag.FlagSet) {
 	flags.StringVar(
-		&c.basePath, "base-path", c.basePath, "Application base directory",
+		&c.basePath, "base-path", c.basePath,
+		"Application base directory",
 	)
 	flags.StringVar(
 		&c.outDir, "out", c.outDir,
-		"Output directory relative to base path for generated Go models",
+		"Output directory relative to base path for generated Go files",
 	)
 	flags.StringVar(
 		&c.pkgName, "package", c.pkgName,
-		"Go package name declared in generated model files",
-	)
-	flags.StringVar(
-		&c.sqlDir, "sql-dir", c.sqlDir,
-		"Optional directory to also write captured SQL DDL files",
+		"Go package name for generated files",
 	)
 }
 
-// Run captures migrations and generates Go model and query helper files.
-func (c *defaultCommand) Run(ctx context.Context, con *console.Console) error {
-	if strings.TrimSpace(c.outDir) == "" {
+// Run resolves the configured SQL dialect, captures migration DDL offline, and
+// runs the dialect Scheme generator.
+func (c *defaultCommand) Run(
+	ctx context.Context, con *console.Console,
+) error {
+	switch {
+	case c.outDir == "":
 		return ErrEmptyOutputDir
-	}
-	if strings.TrimSpace(c.pkgName) == "" {
+	case !filepath.IsLocal(c.outDir):
+		return ErrInvalidOutputDir
+	case c.pkgName == "":
 		return ErrEmptyPackageName
 	}
 
-	targetDir := resolvePath(c.basePath, c.outDir)
-	sqlDir := ""
-	if strings.TrimSpace(c.sqlDir) != "" {
-		sqlDir = resolvePath(c.basePath, c.sqlDir)
+	dialect, err := codegen.ResolveDialect(c.dbCfg)
+	if err != nil {
+		return err
 	}
 
-	con.Step("Capturing migrations and generating Scheme models...")
-	res, err := codegen.Generate(ctx, codegen.Options{
+	targetDir := filepath.Join(c.basePath, c.outDir)
+	con.Stepf("Generating %s Scheme models into %s...", *dialect, targetDir)
+
+	err = codegen.Generate(ctx, codegen.Options{
+		Dialect:     *dialect,
 		Migrations:  c.migrations,
 		PackageName: c.pkgName,
 		OutputDir:   targetDir,
-		SQLDir:      sqlDir,
 	})
 	if err != nil {
 		return err
 	}
 
-	if res.WroteLaravelQuery {
-		con.Successf(
-			"Generated %d Scheme model(s) in %s.",
-			len(res.DiscoveredModels), targetDir,
-		)
-		return nil
-	}
-	con.Successf(
-		"No tables found; generated base schema files in %s.", targetDir,
-	)
+	con.Successf("Generated Scheme models in %s.", targetDir)
 	return nil
-}
-
-// resolvePath resolves target relative to basePath when target is relative.
-func resolvePath(basePath string, target string) string {
-	if basePath == "" || filepath.IsAbs(target) {
-		return target
-	}
-	return filepath.Join(basePath, target)
 }

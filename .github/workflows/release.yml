@@ -26,10 +26,16 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Vet and test
+      - name: Format, vet, and test
         run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
           go vet ./...
-          go test -race ./...
+          go test -count=1 -race ./...
 
   publish:
     name: Publish Release
