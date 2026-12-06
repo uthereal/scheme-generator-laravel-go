@@ -2,123 +2,175 @@ package generate_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.laravel.com/config"
 
+	"github.com/uthereal/scheme-generator-laravel-go/internal/codegen"
 	"github.com/uthereal/scheme-generator-laravel-go/pkg/console/cmd/generate"
 )
 
-func TestGenerateCommand_Run(t *testing.T) {
+func TestNewCommand(t *testing.T) {
 	t.Parallel()
+
+	errRun := errors.New("migration boom")
 
 	tests := []struct {
 		name             string
 		opts             generate.Options
 		args             []string
-		wantLaravelQuery bool
-		wantModelText    string
+		overrideBaseFlag bool
+		wantOutRel       string
+		wantPackage      string
+		wantModel        string
 	}{
 		{
-			name: "generates models and laravel_query.go with defaults",
-			opts: generate.Options{
-				Migrations: sampleMigrations(t),
-			},
-			wantLaravelQuery: true,
-			wantModelText:    "type PublicPost struct",
+			name:        "generates models into default directory",
+			opts:        generate.Options{Migrations: sampleMigrations(t)},
+			wantOutRel:  "models",
+			wantPackage: "models",
+			wantModel:   "PublicPost",
 		},
 		{
-			name: "respects custom --out --package and --sql-dir",
-			opts: generate.Options{
-				Migrations: sampleMigrations(t),
-			},
+			name: "respects custom --out and --package flags",
+			opts: generate.Options{Migrations: sampleMigrations(t)},
 			args: []string{
 				"--out=internal/dbmodels",
 				"--package=dbmodels",
-				"--sql-dir=database/sql",
 			},
-			wantLaravelQuery: true,
-			wantModelText:    "type PublicPost struct",
+			wantOutRel:  "internal/dbmodels",
+			wantPackage: "dbmodels",
+			wantModel:   "PublicPost",
 		},
 		{
-			name:             "omits laravel_query.go when zero migrations",
-			opts:             generate.Options{},
-			wantLaravelQuery: false,
+			name: "respects Options defaults and --base-path override",
+			opts: generate.Options{
+				Migrations:  sampleMigrations(t),
+				OutputDir:   "app/models",
+				PackageName: "appmodels",
+			},
+			overrideBaseFlag: true,
+			wantOutRel:       "app/models",
+			wantPackage:      "appmodels",
+			wantModel:        "PublicPost",
+		},
+		{
+			name:        "succeeds with zero migrations",
+			opts:        generate.Options{},
+			wantOutRel:  "models",
+			wantPackage: "models",
 		},
 	}
 
 	errTests := []struct {
 		name    string
+		dbCfg   config.Database
+		opts    generate.Options
 		args    []string
 		wantErr error
 	}{
 		{
-			name:    "empty --out flag",
+			name:    "empty --out returns ErrEmptyOutputDir",
+			dbCfg:   postgresDBConfig(),
 			args:    []string{"--out="},
 			wantErr: generate.ErrEmptyOutputDir,
 		},
 		{
-			name:    "empty --package flag",
+			name:    "parent traversal --out returns ErrInvalidOutputDir",
+			dbCfg:   postgresDBConfig(),
+			args:    []string{"--out=../escape"},
+			wantErr: generate.ErrInvalidOutputDir,
+		},
+		{
+			name:    "absolute --out returns ErrInvalidOutputDir",
+			dbCfg:   postgresDBConfig(),
+			args:    []string{"--out=/tmp/models"},
+			wantErr: generate.ErrInvalidOutputDir,
+		},
+		{
+			name:    "empty --package returns ErrEmptyPackageName",
+			dbCfg:   postgresDBConfig(),
 			args:    []string{"--package="},
 			wantErr: generate.ErrEmptyPackageName,
+		},
+		{
+			name:    "missing DATABASE_URL returns ErrMissingDatabaseURL",
+			dbCfg:   config.Database{},
+			wantErr: codegen.ErrMissingDatabaseURL,
+		},
+		{
+			name: "mysql DATABASE_URL returns ErrUnsupportedDialect",
+			dbCfg: config.Database{
+				Connection: config.Connection{
+					URL: "mysql://root@127.0.0.1/laravel",
+				},
+			},
+			wantErr: codegen.ErrUnsupportedDialect,
+		},
+		{
+			name:    "codegen error propagates failing migration",
+			dbCfg:   postgresDBConfig(),
+			opts:    generate.Options{Migrations: failingMigrations(t, errRun)},
+			wantErr: errRun,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			ctxTimeout, cancel := context.WithTimeout(
+
+			ctxTimeout, cancelTimeout := context.WithTimeout(
 				context.Background(), testCtxTimeout,
 			)
-			defer cancel()
+			defer cancelTimeout()
 
 			baseDir := t.TempDir()
-			cmd := generate.NewCommand(baseDir, tt.opts)
-			assert.Equal(t, "scheme:generate", cmd.Name())
-			assert.NotEmpty(t, cmd.Description())
-
-			err := runGenerate(t, ctxTimeout, baseDir, tt.opts, tt.args...)
-			require.NoError(t, err)
-
-			outDir := filepath.Join(baseDir, "models")
-			if len(tt.args) > 0 {
-				outDir = filepath.Join(baseDir, "internal", "dbmodels")
-				sqlDir := filepath.Join(baseDir, "database", "sql")
-				entries, readErr := os.ReadDir(sqlDir)
-				require.NoError(t, readErr)
-				assert.Len(t, entries, 1)
+			targetBase := baseDir
+			args := slices.Clone(tt.args)
+			if tt.overrideBaseFlag {
+				targetBase = t.TempDir()
+				args = append(args, "--base-path="+targetBase)
 			}
 
-			laravelPath := filepath.Join(outDir, "laravel_query.go")
-			if !tt.wantLaravelQuery {
-				_, statErr := os.Stat(laravelPath)
-				assert.ErrorIs(t, statErr, os.ErrNotExist)
+			cmd := generate.NewCommand(baseDir, postgresDBConfig(), tt.opts)
+			assert.Equal(t, "scheme:generate", cmd.Name())
+			assert.Equal(
+				t, "Generate Scheme Go models from Laravel migrations",
+				cmd.Description(),
+			)
+
+			stdout, err := runGenerate(t, ctxTimeout, cmd, args...)
+			require.NoError(t, err)
+			assert.Contains(t, stdout, "Generated Scheme models in")
+
+			if tt.wantModel == "" {
 				return
 			}
-
-			assert.FileExists(t, laravelPath)
-			modelsRaw, readErr := os.ReadFile(
-				filepath.Join(outDir, "models.go"),
-			)
-			require.NoError(t, readErr)
-			assert.Contains(t, string(modelsRaw), tt.wantModelText)
+			outDir := filepath.Join(targetBase, tt.wantOutRel)
+			modelsRaw, err := os.ReadFile(filepath.Join(outDir, "models.go"))
+			require.NoError(t, err)
+			assert.Contains(t, string(modelsRaw), "package "+tt.wantPackage)
+			assert.Contains(t, string(modelsRaw), tt.wantModel)
 		})
 	}
 
 	for _, tt := range errTests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			ctxTimeout, cancel := context.WithTimeout(
+
+			ctxTimeout, cancelTimeout := context.WithTimeout(
 				context.Background(), testCtxTimeout,
 			)
-			defer cancel()
+			defer cancelTimeout()
 
-			err := runGenerate(
-				t, ctxTimeout, t.TempDir(), generate.Options{}, tt.args...,
-			)
+			cmd := generate.NewCommand(t.TempDir(), tt.dbCfg, tt.opts)
+			_, err := runGenerate(t, ctxTimeout, cmd, tt.args...)
 			require.Error(t, err)
 			assert.ErrorIs(t, err, tt.wantErr)
 		})

@@ -2,15 +2,9 @@ package codegen_test
 
 import (
 	"context"
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
-	"strconv"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
 	"go.laravel.com/db"
 )
 
@@ -50,29 +44,17 @@ func sampleMigrations(t *testing.T) []db.Migration {
 	}
 }
 
-// parsedImports parses goFilePath and returns its unquoted import paths.
-func parsedImports(t *testing.T, goFilePath string) []string {
+// failingMigrations returns a migration slice whose Run function returns
+// errRun.
+func failingMigrations(t *testing.T, errRun error) []db.Migration {
 	t.Helper()
 
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, goFilePath, nil, parser.ImportsOnly)
-	require.NoError(t, err)
-
-	imports := make([]string, 0, len(file.Imports))
-	for _, imp := range file.Imports {
-		unquoted, unqErr := strconv.Unquote(imp.Path.Value)
-		require.NoError(t, unqErr)
-		imports = append(imports, unquoted)
+	return []db.Migration{
+		{
+			Name: "2026_11_10_120000_fail",
+			Run: func(_ context.Context) error {
+				return errRun
+			},
+		},
 	}
-	return imports
-}
-
-// writeSampleQueryFile writes a minimal query.go for DiscoverQueries tests.
-func writeSampleQueryFile(t *testing.T, content string) string {
-	t.Helper()
-
-	path := filepath.Join(t.TempDir(), "query.go")
-	err := os.WriteFile(path, []byte(content), 0o644)
-	require.NoError(t, err)
-	return path
 }

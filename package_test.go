@@ -1,7 +1,6 @@
 package scheme_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,7 +9,8 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/laraveltest"
 
-	"github.com/uthereal/scheme-generator-laravel-go"
+	scheme "github.com/uthereal/scheme-generator-laravel-go"
+	"github.com/uthereal/scheme-generator-laravel-go/pkg/console"
 )
 
 func TestNew(t *testing.T) {
@@ -18,17 +18,13 @@ func TestNew(t *testing.T) {
 
 	tests := []struct {
 		name string
-		cfg  scheme.Config
+		cfg  console.Config
 	}{
 		{
-			name: "zero config",
-			cfg:  scheme.Config{},
-		},
-		{
-			name: "configured migrations",
-			cfg: scheme.Config{
-				Migrations:  testMigrations(t),
-				OutputDir:   "models",
+			name: "returns non-nil package for configured options",
+			cfg: console.Config{
+				Migrations:  testMigrations(),
+				OutputDir:   "internal/models",
 				PackageName: "models",
 			},
 		},
@@ -37,12 +33,7 @@ func TestNew(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			ctxTimeout, cancel := context.WithTimeout(
-				context.Background(), testCtxTimeout,
-			)
-			defer cancel()
 
-			assert.NoError(t, ctxTimeout.Err())
 			assert.NotNil(t, scheme.New(tt.cfg))
 		})
 	}
@@ -52,50 +43,50 @@ func TestPackage_Register(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		cmdLine string
-		wantOut string
+		name         string
+		cfg          console.Config
+		cmdLine      string
+		wantSnippets []string
 	}{
 		{
-			name:    "exposes scheme:generate command",
+			name: "registers scheme:generate with base path and defaults",
+			cfg: console.Config{
+				Migrations:  testMigrations(),
+				OutputDir:   "internal/models",
+				PackageName: "dbmodels",
+			},
 			cmdLine: "scheme:generate --help",
-			wantOut: "--sql-dir",
-		},
-		{
-			name:    "exposes scheme:sql command",
-			cmdLine: "scheme:sql --help",
-			wantOut: "--out",
+			wantSnippets: []string{
+				"--out",
+				"internal/models",
+				"dbmodels",
+			},
 		},
 	}
 
 	errTests := []struct {
 		name    string
+		reg     *laravel.Registrar
 		wantErr error
 	}{
 		{
-			name:    "nil registrar returns error",
+			name:    "nil registrar returns ErrNilRegistrar",
+			reg:     nil,
 			wantErr: scheme.ErrNilRegistrar,
+		},
+		{
+			name:    "nil config returns ErrNilConfig",
+			reg:     &laravel.Registrar{},
+			wantErr: scheme.ErrNilConfig,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			ctxTimeout, cancel := context.WithTimeout(
-				context.Background(), testCtxTimeout,
-			)
-			defer cancel()
-			require.NoError(t, ctxTimeout.Err())
 
+			pkg := scheme.New(tt.cfg)
 			base := t.TempDir()
-			pkg := scheme.New(scheme.Config{
-				Migrations: testMigrations(t),
-			})
-
-			reg := &laravel.Registrar{}
-			require.NoError(t, pkg.Register(reg))
-			require.NoError(t, pkg.Register(reg))
-
 			client := laraveltest.New(t, laravel.Options{
 				Env: config.NewEnv(map[string]string{
 					"APP_ENV":        "testing",
@@ -105,21 +96,20 @@ func TestPackage_Register(t *testing.T) {
 				}),
 				Packages: []laravel.Package{pkg},
 			})
+
 			res := client.Command(tt.cmdLine).AssertSuccessful()
-			assert.Contains(t, res.Stdout, tt.wantOut)
+			assert.Contains(t, res.Stdout, base)
+			for _, snippet := range tt.wantSnippets {
+				assert.Contains(t, res.Stdout, snippet)
+			}
 		})
 	}
 
 	for _, tt := range errTests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			ctxTimeout, cancel := context.WithTimeout(
-				context.Background(), testCtxTimeout,
-			)
-			defer cancel()
-			require.NoError(t, ctxTimeout.Err())
 
-			err := scheme.New(scheme.Config{}).Register(nil)
+			err := scheme.New(console.Config{}).Register(tt.reg)
 			require.Error(t, err)
 			assert.ErrorIs(t, err, tt.wantErr)
 		})

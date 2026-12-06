@@ -12,19 +12,17 @@ tasks:
     method: checksum
     sources:
       - "**/*.go"
-      - "**/*.go.tmpl"
       - go.mod
       - go.sum
       - "{{.GO_BIN}}"
     cmds:
-      - go test -race -v ./...
+      - go test -count=1 -race -v ./...
 
   vet:
     desc: Run go vet across all packages
     method: checksum
     sources:
       - "**/*.go"
-      - "**/*.go.tmpl"
       - go.mod
       - go.sum
       - "{{.GO_BIN}}"

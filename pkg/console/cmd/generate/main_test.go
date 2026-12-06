@@ -1,6 +1,7 @@
 package generate_test
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"io"
@@ -8,37 +9,52 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.laravel.com"
+	"go.laravel.com/config"
 	"go.laravel.com/console"
 	"go.laravel.com/db"
-
-	"github.com/uthereal/scheme-generator-laravel-go/pkg/console/cmd/generate"
 )
+
+// flagRegistrar is implemented by Laravel console commands that register flags.
+type flagRegistrar interface {
+	// Flags registers command-line flags onto flags.
+	Flags(flags *flag.FlagSet)
+}
 
 // testCtxTimeout bounds scheme:generate command tests.
 const testCtxTimeout = 30 * time.Second
 
-// runGenerate parses args into a fresh scheme:generate command and executes it.
+// runGenerate parses args against cmd, runs it, and returns captured output.
 func runGenerate(
-	t *testing.T, ctx context.Context, basePath string, opts generate.Options,
-	args ...string,
-) error {
+	t *testing.T, ctx context.Context, cmd laravel.Command, args ...string,
+) (string, error) {
 	t.Helper()
 
-	cmd := generate.NewCommand(basePath, opts)
 	fs := flag.NewFlagSet(cmd.Name(), flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	flagger, ok := cmd.(interface{ Flags(*flag.FlagSet) })
+	flagged, ok := cmd.(flagRegistrar)
 	require.True(t, ok)
-	flagger.Flags(fs)
+	flagged.Flags(fs)
 
 	err := fs.Parse(args)
 	require.NoError(t, err)
 
-	con := console.New(nil, io.Discard, io.Discard)
-	return cmd.Run(ctx, con)
+	var out bytes.Buffer
+	con := console.New(nil, &out, &out)
+	err = cmd.Run(ctx, con)
+	return out.String(), err
 }
 
-// sampleMigrations returns test migrations creating a posts table.
+// postgresDBConfig returns a Laravel config.Database configured for Postgres.
+func postgresDBConfig() config.Database {
+	return config.Database{
+		Connection: config.Connection{
+			URL: "postgres://postgres@127.0.0.1/laravel",
+		},
+	}
+}
+
+// sampleMigrations returns a migration creating a single posts table.
 func sampleMigrations(t *testing.T) []db.Migration {
 	t.Helper()
 
@@ -53,6 +69,20 @@ func sampleMigrations(t *testing.T) []db.Migration {
 						table.Timestamps()
 					},
 				)
+			},
+		},
+	}
+}
+
+// failingMigrations returns a migration whose Run function returns errRun.
+func failingMigrations(t *testing.T, errRun error) []db.Migration {
+	t.Helper()
+
+	return []db.Migration{
+		{
+			Name: "2026_11_10_120000_fail",
+			Run: func(_ context.Context) error {
+				return errRun
 			},
 		},
 	}

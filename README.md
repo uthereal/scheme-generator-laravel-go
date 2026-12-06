@@ -1,14 +1,27 @@
+# scheme-generator-laravel-go
+
 ## Introduction
 
-`scheme-generator-laravel-go` connects [Scheme](https://github.com/uthereal/scheme-runtime-psql-go) with [Laravel for Go](https://laravel.com/go/) (`go.laravel.com`). It replays `db.Migration` blueprints in memory, generates pure Go persistence models and type-safe query builders via `scheme-generator-psql-go`, and bridges `*db.DB` at runtime so Scheme queries join active `db.Transaction` scopes, respect read replicas, and emit Laravel query logs and OpenTelemetry spans.
+`scheme-generator-laravel-go` connects [Laravel for Go](https://laravel.com/go/) (`go.laravel.com`) migrations to [Scheme](https://github.com/uthereal/scheme-generator-psql-go). It resolves your application's SQL dialect from Laravel's `config.Database` (`DATABASE_URL` / `DB_CONNECTION`), replays your `db.Migration` slice offline to capture the raw SQL DDL, and passes it directly into the matching Scheme code generator.
+
+- Root (`package scheme`): Laravel `Package` entrypoint (`scheme.New`) registering `scheme:generate`.
+- `pkg/console`: Laravel console command wiring (`scheme:generate`) under `pkg/console/cmd/generate`.
 
 ## Installation
+
+Add the package to your Laravel for Go application (requires Go 1.27 or later):
 
 ```bash
 go get github.com/uthereal/scheme-generator-laravel-go
 ```
 
-Register `scheme.New(...)` in `bootstrap/app.go`:
+Configure `DATABASE_URL` (or `DB_CONNECTION` with `cfg.Database.Connections`), for example in `.env`:
+
+```dotenv
+DATABASE_URL=postgres://postgres@127.0.0.1/laravel
+```
+
+Register `scheme.New(console.Config{...})` in `bootstrap/app.go`:
 
 ```go
 package bootstrap
@@ -16,62 +29,65 @@ package bootstrap
 import (
 	"go.laravel.com"
 
-	"github.com/uthereal/scheme-generator-laravel-go"
+	scheme "github.com/uthereal/scheme-generator-laravel-go"
+	"github.com/uthereal/scheme-generator-laravel-go/pkg/console"
 
 	"myapp/database/migrations"
+	"myapp/resources"
+	"myapp/routes"
 )
 
 func Options() laravel.Options {
 	return laravel.Options{
-		Migrations: migrations.All,
+		Routes: laravel.Routes{
+			Web:    routes.Web,
+			Health: "/up",
+		},
+		Views:      resources.Views,
+		Migrations: migrations.All(),
 		Packages: []laravel.Package{
-			scheme.New(scheme.Config{
-				Migrations:  migrations.All,
-				OutputDir:   "models",
-				PackageName: "models",
+			scheme.New(console.Config{
+				Migrations: migrations.All(),
 			}),
 		},
 	}
 }
 ```
 
-## Console Commands
+## Generating models
 
-Generate Go models and `laravel_query.go` helpers:
+Run `scheme:generate` to capture your migrations offline and generate Scheme Go models:
 
 ```bash
 go run . scheme:generate
 ```
 
-Export captured PostgreSQL DDL files:
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--base-path` | `APP_BASE_PATH` | Application base directory |
+| `--out` | `models` | Output directory relative to base path for generated Go files |
+| `--package` | `models` | Go package name declared in generated files |
 
-```bash
-go run . scheme:sql --out=database/sql
-```
+## Supported dialects
 
-## Runtime Querying
+`scheme:generate` resolves the active SQL dialect from the URL scheme of the active connection in `app.Config().Database` (`DATABASE_URL` or `Connections[DB_CONNECTION].URL`):
 
-Use the generated `<Model>Query(ctx)` or `<Model>QueryOn(conn)` helpers:
-
-```go
-users, err := models.PublicUserQuery(ctx).
-	Where(models.Schema.Public.User.Email.Eq(email)).
-	Get(ctx)
-```
-
-Or adapt any context/connection directly with `pkg/adapter`:
-
-```go
-qb := models.NewPublicUserQuery(adapter.From(ctx))
-```
+| URL Scheme | Laravel Dialect | Code Generator |
+| --- | --- | --- |
+| `postgres://`, `postgresql://` | `db.Postgres` | `scheme-generator-psql-go` (built-in) |
+| Any other scheme | — | Unsupported (`ErrUnsupportedDialect`) |
 
 ## Testing
 
 ```bash
 gofmt -l .
 go vet ./...
-go test -race ./...
+go test -count=1 -race ./...
 ```
+
+## Security
+
+If you discover a security vulnerability, report it privately through [GitHub's private vulnerability reporting](https://github.com/uthereal/scheme-generator-laravel-go/security/advisories/new).
 
 ## License
 
