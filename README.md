@@ -1,3 +1,7 @@
+<p align="center">
+  <img src=".github/gopher.png" alt="Turbo Gopher" width="480" />
+</p>
+
 # scheme-generator-laravel-go
 
 ## Introduction
