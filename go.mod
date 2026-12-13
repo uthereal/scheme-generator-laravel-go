@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/stretchr/testify v1.12.1
 	github.com/uthereal/scheme-generator-psql-go v1.1.1
-	go.laravel.com v0.2.0
+	go.laravel.com v0.3.0
 )
 
 require (
