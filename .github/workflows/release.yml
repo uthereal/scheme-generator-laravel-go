@@ -27,7 +27,7 @@ jobs:
           check-latest: true
           cache: false
 
-      - name: Format, vet, and test
+      - name: Check formatting
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
@@ -35,11 +35,18 @@ jobs:
             echo "$unformatted"
             exit 1
           fi
-          go vet ./...
-          go test -count=1 -race ./...
 
-  publish:
-    name: Publish Release
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 -race ./...
+
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  release:
+    name: Release
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 15
